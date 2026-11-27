@@ -42,10 +42,10 @@ if (process.env.DATABASE_URL) {
 const defState = () => ({
   settings: {
     adminCode: 'Admin2024', codeReset: true,
-    mainLink: '', tgOn: false, tgToken: '', tgChat: '', refComm: 5,
+    mainLink: '', tgOn: false, tgToken: '', tgChat: '', tgSignupChat: '@affixsupport', refComm: 5,
     tiers: [{ ftd: 10, reward: 50 }, { ftd: 100, reward: 500 }, { ftd: 500, reward: 1000 }, { ftd: 1000, reward: 2000 }, { ftd: 2000, reward: 4000 }],
     wDay: 10, param: 'sub1', linkParam: 's1', baSecret: '', signupOn: true, signupApprove: true, signupComm: 30, signupLinks: [], games: [], useful: [], community: [],
-    brand: 'AFFIX', colorA: '#ffffff', colorB: '#a1a1aa', logo: '/assets/logo.png', macroL: '{', macroR: '}',
+    brand: 'AFFIX', colorA: '#ffffff', colorB: '#a1a1aa', logo: '/assets/logo.png', ownerCode: 'OWNER', ownerLinks: [], ownerComm: 80, macroL: '{', macroR: '}',
     map: { event: 'event', amount: 'amount', commission: 'commission', tx: 'transaction_id', reg: 'registration', ftd: 'ftd', dep: 'deposit', com: 'commission_paid', qual: 'qualification', rs: 'revshare' }
   },
   subs: [], payments: [], msgs: {}, rewardsClaimed: {}, announce: [], push: {}, adminPush: []
@@ -77,6 +77,7 @@ async function initStore() {
   const st0 = state.settings;
   if (st0.brand === 'Blue Dash' && st0.colorA === '#3b82f6') Object.assign(st0, { brand: 'AFFIX', colorA: '#ffffff', colorB: '#a1a1aa' });
   if (st0.brand === 'AFFIX' && !st0.logo) st0.logo = '/assets/logo.png';
+  if (st0.tgSignupChat === undefined) st0.tgSignupChat = '@affixsupport';
   initPush();
 }
 const saveState = () => enqueue(async () => {
@@ -114,17 +115,32 @@ const str = (v, n = 300) => String(v ?? '').slice(0, n);
 const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
 const parisDay = () => parseInt(new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric' }).format(new Date()), 10);
 
-async function tg(text) {
-  const s = state.settings;
-  if (!s.tgOn || !s.tgToken || !s.tgChat) return false;
+let lastTgError = '';
+async function tg(text, chat) {
+  const s = state.settings, to = (chat || s.tgChat || '').trim();
+  lastTgError = '';
+  if (!s.tgOn || !s.tgToken || !to) { lastTgError = !s.tgOn ? 'off' : !s.tgToken ? 'token' : 'chat'; return false; }
   try {
     const r = await fetch(`https://api.telegram.org/bot${s.tgToken}/sendMessage`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: s.tgChat, text })
+      body: JSON.stringify({ chat_id: to, text, disable_web_page_preview: true })
     });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); lastTgError = String(j.description || 'HTTP ' + r.status); }
     return r.ok;
-  } catch (e) { return false; }
+  } catch (e) { lastTgError = 'réseau'; return false; }
 }
+// Explique en français pourquoi Telegram a refusé l'envoi
+const tgHint = () => {
+  const e = String(lastTgError).toLowerCase();
+  if (e === 'off') return 'Active d\'abord les notifications Telegram puis enregistre.';
+  if (e === 'token' || e.includes('unauthorized') || e === 'not found') return 'Token du bot invalide ou manquant (à récupérer chez @BotFather).';
+  if (e === 'chat') return 'Aucun chat renseigné : indique un ID ou un @nom de canal.';
+  if (e.includes('chat not found')) return 'Chat introuvable : vérifie l\'ID ou le @nom. Pour un canal ou un groupe, ajoute le bot dedans. Pour une personne, elle doit d\'abord ouvrir le bot et appuyer sur Démarrer.';
+  if (e.includes('not enough rights') || e.includes('have no rights') || e.includes('administrator')) return 'Le bot doit être administrateur du canal pour y écrire.';
+  if (e.includes('bot was blocked') || e.includes('can\'t initiate') || e.includes('forbidden')) return 'Le bot n\'a pas le droit d\'écrire ici : la personne doit d\'abord ouvrir le bot et appuyer sur Démarrer, ou le bot doit être ajouté au groupe/canal.';
+  return 'Telegram a refusé l\'envoi' + (lastTgError ? ' : ' + lastTgError : '') + '.';
+};
+const signupChat = () => (state.settings.tgSignupChat || '').trim() || state.settings.tgChat;
 
 /* ================= Notifications push (Web Push / VAPID) ================= */
 // Les clés VAPID sont générées une seule fois puis stockées avec le reste de l'état (aucune config requise).
@@ -172,6 +188,10 @@ const pushAllMembers = async (p) => {
 };
 // Alerte admin : Telegram (si configuré) + push sur ses appareils
 const alertAdmin = (tgText, title, body, page) => { tg(tgText); pushAdmin({ title, body, page }); };
+// Téléphone : garde le + initial et les chiffres ; vide si invalide (8 à 15 chiffres)
+const cleanPhone = (v) => { const s = String(v || '').trim(); const dg = s.replace(/\D/g, ''); return dg.length >= 8 && dg.length <= 15 ? (s.startsWith('+') ? '+' : '') + dg : ''; };
+// Ajustements manuels d'un sous-affilié (s'ajoutent aux chiffres automatiques ; négatif = retrait)
+const cleanAdj = (a) => { const x = a && typeof a === 'object' ? a : {}; const n = (v) => { const k = Number(v); return Number.isFinite(k) ? Math.max(-1e7, Math.min(1e7, Math.round(k * 100) / 100)) : 0; }; return { inscriptions: Math.round(n(x.inscriptions)), ftd: Math.round(n(x.ftd)), deposits: n(x.deposits), ca: n(x.ca), bonus: n(x.bonus) }; };
 const eurS = (n) => (Math.round((+n || 0) * 100) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
 
 // Anti brute-force : 15 échecs / 10 min / IP
@@ -212,6 +232,12 @@ function computeStats() {
     if (e.type === 'deposit') c.deposits += e.amount || 0;
     if (e.type === 'commission_paid') { c.ca += e.commission || 0; c.events.push({ t: e.t, type: e.type, commission: e.commission || 0 }); }
   }
+  for (const s of state.subs) {
+    const a = s.adj; if (!a || !s.code) continue;
+    const c = (by[s.code] = by[s.code] || { inscriptions: 0, ftd: 0, qualifs: 0, deposits: 0, ca: 0, rs: 0, events: [] });
+    c.inscriptions = Math.max(0, c.inscriptions + (a.inscriptions || 0)); c.ftd = Math.max(0, c.ftd + (a.ftd || 0));
+    c.deposits = Math.max(0, c.deposits + (a.deposits || 0)); c.ca = Math.max(0, c.ca + (a.ca || 0));
+  }
   return by;
 }
 const withStats = (s, by) => {
@@ -219,12 +245,13 @@ const withStats = (s, by) => {
   const { pass, ...rest } = s;
   return { ...rest, hasPass: !!pass, stats: x ? { inscriptions: x.inscriptions, ftd: x.ftd, qualifs: x.qualifs, deposits: x.deposits, ca: x.ca, rs: x.rs } : {}, events: x ? x.events : [] };
 };
-const publicSettings = (s) => ({ tiers: s.tiers, wDay: s.wDay, refComm: s.refComm, param: s.param, linkParam: s.linkParam, games: s.games, useful: s.useful, community: s.community, brand: s.brand, colorA: s.colorA, colorB: s.colorB, logo: s.logo });
+const publicSettings = (s) => ({ tiers: s.tiers, wDay: s.wDay, refComm: s.refComm, param: s.param, linkParam: s.linkParam, games: s.games, useful: s.useful, community: s.community, signupLinks: s.signupLinks, brand: s.brand, colorA: s.colorA, colorB: s.colorB, logo: s.logo });
 
 function adminView() {
   const by = computeStats();
+  const oc = state.settings.ownerCode || 'OWNER', om = withStats({ code: oc }, by);
   const { adminCode, ...settings } = state.settings;
-  return { pb: { count: events.length, last: events.length ? events[events.length - 1].t : 0 }, defaultCode: safeEq(state.settings.adminCode, 'Admin2024'), settings, pending: state.subs.filter((s) => !isActive(s)).map((s) => ({ id: s.id, name: s.name, status: s.status, created: s.created, parent: (state.subs.find((x) => x.id === s.referrer) || {}).name || '' })), subs: state.subs.filter(isActive).map((s) => withStats(s, by)), payments: state.payments, msgs: state.msgs, rewardsClaimed: state.rewardsClaimed, announce: state.announce };
+  return { me: { code: oc, stats: om.stats, events: om.events }, pb: { count: events.length, last: events.length ? events[events.length - 1].t : 0 }, defaultCode: safeEq(state.settings.adminCode, 'Admin2024'), settings, pending: state.subs.filter((s) => !isActive(s)).map((s) => ({ id: s.id, name: s.name, phone: s.phone || '', status: s.status, created: s.created, parent: (state.subs.find((x) => x.id === s.referrer) || {}).name || '' })), subs: state.subs.filter(isActive).map((s) => withStats(s, by)), payments: state.payments, msgs: state.msgs, rewardsClaimed: state.rewardsClaimed, announce: state.announce };
 }
 function memberView(sub) {
   const by = computeStats();
@@ -242,7 +269,7 @@ function memberView(sub) {
     announce: state.announce.slice(0, 3)
   };
 }
-const earnedOf = (sub) => { const x = computeStats()[sub.code]; return (x ? x.ftd : 0) * (+sub.commission || 0); };
+const earnedOf = (sub) => { const x = computeStats()[sub.code]; return (x ? x.ftd : 0) * (+sub.commission || 0) + (+((sub.adj || {}).bonus) || 0); };
 const withdrawnOf = (id) => state.payments.filter((p) => p.subId === id && p.type === 'w' && p.status !== 'refused').reduce((a, p) => a + p.amount, 0);
 
 /* ================= Auth / état ================= */
@@ -274,7 +301,7 @@ app.put('/api/config', need('a'), async (req, res) => {
   if (b.settings && typeof b.settings === 'object') {
     const s = b.settings, cur = state.settings;
     cur.mainLink = str(s.mainLink, 600);
-    cur.tgOn = !!s.tgOn; cur.tgToken = str(s.tgToken, 200); cur.tgChat = str(s.tgChat, 100);
+    cur.tgOn = !!s.tgOn; cur.tgToken = str(s.tgToken, 200); cur.tgChat = str(s.tgChat, 100); cur.tgSignupChat = str(s.tgSignupChat, 100).trim();
     cur.refComm = num(s.refComm, 5);
     cur.wDay = Math.min(31, Math.max(1, num(s.wDay, 10)));
     cur.param = str(s.param, 30).replace(/[^\w-]/g, '') || 'sub1';
@@ -291,6 +318,8 @@ app.put('/api/config', need('a'), async (req, res) => {
     if (typeof s.signupApprove === 'boolean') cur.signupApprove = s.signupApprove;
     if (s.signupComm !== undefined) cur.signupComm = num(s.signupComm, 30);
     if (Array.isArray(s.signupLinks)) cur.signupLinks = cleanLinks(s.signupLinks);
+    if (Array.isArray(s.ownerLinks)) cur.ownerLinks = cleanLinks(s.ownerLinks);
+    if (s.ownerComm !== undefined) cur.ownerComm = Math.max(0, num(s.ownerComm, 80));
     cur.games = cleanLinks(s.games); cur.useful = cleanLinks(s.useful); cur.community = cleanLinks(s.community);
   }
   if (Array.isArray(b.subs)) {
@@ -303,7 +332,7 @@ app.put('/api/config', need('a'), async (req, res) => {
       const prev = state.subs.find((p) => p.id === id) || {};
       let pass = prev.pass;
       if (typeof x.newPass === 'string' && x.newPass.length >= 6) pass = hashPass(x.newPass.slice(0, 100));
-      out.push({ ...(pass ? { pass } : {}), ...(prev.selfReg ? { selfReg: true } : {}), id, name, code, links: cleanLinks(x.links), commission: num(x.commission, 30), landing: str(x.landing, 600), referrer: seenId.has(x.referrer) || b.subs.some((y) => y.id === x.referrer) ? str(x.referrer, 40) : '', created: num(x.created, Date.now()) });
+      out.push({ ...(pass ? { pass } : {}), ...(prev.selfReg ? { selfReg: true } : {}), id, name, phone: x.phone !== undefined ? cleanPhone(x.phone) : (prev.phone || ''), adj: cleanAdj(x.adj !== undefined ? x.adj : prev.adj), code, links: cleanLinks(x.links), commission: num(x.commission, 30), landing: str(x.landing, 600), referrer: seenId.has(x.referrer) || b.subs.some((y) => y.id === x.referrer) ? str(x.referrer, 40) : '', created: num(x.created, Date.now()) });
     }
     if (Array.isArray(b.seen)) { // inscrits arrivés depuis la dernière synchro de l'admin : on les garde
       const inP = new Set(out.map((s) => s.id)), seen = new Set(b.seen.map(String));
@@ -368,7 +397,7 @@ app.post('/api/import', need('a'), async (req, res) => {
   state = {
     vapid: keepVapid, adminPush: keepAdminPush, push: {},
     settings: Object.assign(base.settings, d.settings || {}, { adminCode: code }),
-    subs: (Array.isArray(d.subs) ? d.subs : []).map((x) => ({ id: str(x.id, 40) || uid(), name: str(x.name, 80), code: str(x.code, 60), links: cleanLinks(x.links), commission: num(x.commission, 30), landing: str(x.landing, 600), referrer: str(x.referrer, 40), created: num(x.created, Date.now()) })),
+    subs: (Array.isArray(d.subs) ? d.subs : []).map((x) => ({ id: str(x.id, 40) || uid(), name: str(x.name, 80), phone: cleanPhone(x.phone), adj: cleanAdj(x.adj), code: str(x.code, 60), links: cleanLinks(x.links), commission: num(x.commission, 30), landing: str(x.landing, 600), referrer: str(x.referrer, 40), created: num(x.created, Date.now()) })),
     payments: Array.isArray(d.payments) ? d.payments : [],
     msgs: d.msgs && typeof d.msgs === 'object' ? d.msgs : {},
     rewardsClaimed: d.rewardsClaimed && typeof d.rewardsClaimed === 'object' ? d.rewardsClaimed : {},
@@ -383,8 +412,9 @@ app.post('/api/reset', need('a'), async (req, res) => {
   await saveState(); await clearEvents(); res.json({ ok: true });
 });
 app.post('/api/tg-test', need('a'), async (req, res) => {
-  const ok = await tg('✅ Test ' + state.settings.brand);
-  res.status(ok ? 200 : 400).json(ok ? { ok: true } : { error: 'Échec : vérifie le token, le chat ID et que les notifications sont activées (enregistre d\'abord)' });
+  const signup = !!(req.body && req.body.signup);
+  const ok = await tg(signup ? '✅ Test : les nouvelles inscriptions arriveront ici (' + state.settings.brand + ').' : '✅ Test ' + state.settings.brand, signup ? signupChat() : undefined);
+  res.status(ok ? 200 : 400).json(ok ? { ok: true } : { error: tgHint() });
 });
 
 /* ================= Notifications push : appareils ================= */
@@ -493,6 +523,7 @@ app.get('/postback', async (req, res) => {
   if (type === 'registration' || type === 'ftd') {
     const code = str(q[p] || q.sub1 || q.sub, 60).trim();
     const sub = code && state.subs.find((x) => x.code === code && isActive(x));
+    if (!sub && code && code === (state.settings.ownerCode || 'OWNER')) pushAdmin(type === 'registration' ? { title: '👤 Nouvelle inscription', body: 'Via ton lien personnel.', page: 'me' } : { title: '🎉 Nouveau FTD !', body: 'Via ton lien personnel.', page: 'me' });
     if (sub) {
       if (type === 'registration') pushMember(sub.id, { title: '👤 Nouvelle inscription', body: 'Un joueur vient de s\'inscrire avec ton lien.', page: 'home' });
       else {
@@ -568,7 +599,9 @@ app.post('/api/register', async (req, res) => {
   if (st.signupOn === false) return res.status(403).json({ error: 'Les inscriptions sont fermées' });
   const now = Date.now(), hits = (regHits.get(req.ip) || []).filter((t) => now - t < 3600000);
   if (hits.length >= 5) return res.status(429).json({ error: 'Trop d\'inscriptions depuis cette connexion, réessaie plus tard' });
-  const { name, pass, ref } = req.body || {};
+  const { name, pass, ref, phone } = req.body || {};
+  const ph = cleanPhone(phone);
+  if (!ph) return res.status(400).json({ error: 'Numéro de téléphone invalide (8 à 15 chiffres)' });
   const nm = str(name, 40).trim().replace(/\s+/g, ' ');
   if (nm.length < 2) return res.status(400).json({ error: 'Nom trop court (2 caractères min.)' });
   if (typeof pass !== 'string' || pass.length < 6) return res.status(400).json({ error: 'Mot de passe trop court (6 caractères min.)' });
@@ -580,11 +613,14 @@ app.post('/api/register', async (req, res) => {
   let code;
   do { code = crypto.randomBytes(5).toString('hex').toUpperCase().slice(0, 8); } while (state.subs.some((x) => x.code === code));
   const approve = st.signupApprove !== false;
-  const sub = { id: uid(), name: nm, code, pass: hashPass(pass.slice(0, 100)), selfReg: true, ...(approve ? { status: 'pending' } : {}), links: cleanLinks(st.signupLinks), commission: num(st.signupComm, 30), landing: '', referrer: parent ? parent.id : '', created: now };
+  const sub = { id: uid(), name: nm, phone: ph, code, pass: hashPass(pass.slice(0, 100)), selfReg: true, ...(approve ? { status: 'pending' } : {}), links: [], commission: num(st.signupComm, 30), landing: '', referrer: parent ? parent.id : '', created: now };
   hits.push(now); regHits.set(req.ip, hits);
   state.subs.push(sub);
   await saveState();
-  alertAdmin((approve ? '🆕 Nouvelle inscription à valider : ' : '🆕 Nouvelle inscription : ') + nm + (parent ? ' (parrainé par ' + parent.name + ')' : ''), approve ? '🆕 Inscription à valider' : '🆕 Nouvelle inscription', nm + (parent ? ' — parrainé par ' + parent.name : ''), 'subs');
+  pushAdmin({ title: approve ? '🆕 Inscription à valider' : '🆕 Nouvelle inscription', body: nm + (parent ? ' — parrainé par ' + parent.name : ''), page: 'subs' });
+  // Telegram : toutes les infos de l'inscrit pour la valider (jamais le mot de passe)
+  const origin = (req.get('x-forwarded-proto') || req.protocol).split(',')[0] + '://' + req.get('host');
+  tg([approve ? '🆕 Nouvelle inscription à valider' : '🆕 Nouvelle inscription', '', '👤 Nom : ' + nm, '📞 Téléphone : ' + ph, '🔑 Code de tracking : ' + code, ...(parent ? ['🤝 Parrainé par : ' + parent.name] : []), '🕒 ' + new Date(now).toLocaleString('fr-FR', { timeZone: 'Europe/Paris' }), '', (approve ? '👉 Valider ici : ' : '👉 Voir ici : ') + origin + '/  (Admin → Sous-affiliés → Inscriptions à valider)'].join('\n'), signupChat()).catch(() => {});
   res.json({ ok: true, id: sub.id, pending: approve });
 });
 
@@ -594,7 +630,7 @@ app.post('/api/signup/:id/accept', need('a'), async (req, res) => {
   const s = pendingSub(req.params.id);
   if (!s) return res.status(404).json({ error: 'Inscription introuvable' });
   delete s.status; await saveState();
-  tg('✅ Inscription acceptée : ' + s.name);
+  tg('✅ Inscription acceptée : ' + s.name + (s.phone ? ' (' + s.phone + ')' : ''), signupChat());
   res.json({ ok: true });
 });
 app.post('/api/signup/:id/refuse', need('a'), async (req, res) => {
@@ -610,11 +646,13 @@ app.delete('/api/signup/:id', need('a'), async (req, res) => {
   await saveState(); res.json({ ok: true });
 });
 app.get('/favicon.ico', (_, res) => res.redirect(301, '/assets/favicon-32.png'));
-app.get('/manifest.webmanifest', (_, res) => {
+app.get('/manifest.webmanifest', (req, res) => {
   const st = state.settings;
+  const origin = (req.get('x-forwarded-proto') || req.protocol).split(',')[0] + '://' + req.get('host');
   res.type('application/manifest+json').json({
     id: '/', name: st.brand, short_name: st.brand.slice(0, 12), start_url: '/', orientation: 'any', scope: '/', display: 'standalone',
     background_color: '#000000', theme_color: '#000000', lang: 'fr',
+    related_applications: [{ platform: 'webapp', url: origin + '/manifest.webmanifest' }],
     icons: [
       { src: '/assets/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
       { src: '/assets/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },

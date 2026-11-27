@@ -41,4 +41,21 @@ retraits, et la réception des postbacks de ton réseau d'affiliation.
 - Le membre est alerté : nouveau message, annonce, FTD / inscription via son lien, FTD d'un filleul, paiement effectué. L'admin est alerté : nouveau message, demande de retrait ou de reward, nouvelle inscription.
 - Aucune configuration : les clés VAPID sont créées automatiquement au premier démarrage et stockées avec les données (optionnel : VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT).
 - iPhone / iPad : les notifications ne fonctionnent que si l'app est installée sur l'écran d'accueil (iOS 16.4 minimum). Le site l'indique au membre.
-- À la déconnexion, l'appareil ne reçoit plus les notifications de ce compte.
+- Se déconnecter ne désactive pas les notifications : l'appareil les reçoit tant que le membre ne coupe pas l'interrupteur. Si quelqu'un d'autre active les siennes sur le même appareil, elles passent à son compte.
+
+## Liens des membres (automatiques)
+- Paramètres → « Inscriptions & liens de parrainage » → **Liens de base de tous les membres** : colle ton lien du casino (ex. AffiMania) tel quel. AFFIX ajoute tout seul le code de chaque membre à la fin (`?s1=CODE`).
+- Un membre sans lien personnel suit automatiquement ces liens de base. Pour changer de casino, change le lien de base une seule fois.
+- Le bouton **Appliquer à tous les membres** efface les anciens liens personnels (ex. ancien casino) pour que tout le monde passe sur les liens de base.
+- Un membre peut garder un lien personnel (fiche du membre) : il remplace alors les liens de base pour lui seul.
+
+## Modifier à la main le dashboard d'un sous-affilié
+- Sous-affiliés → ouvre la fiche du membre → **Ajustements manuels** : inscriptions, FTD, dépôts (€), chiffre d'affaires (€) et bonus sur les revenus (€).
+- Ces valeurs **s'ajoutent** aux chiffres automatiques reçus par postback (un nombre négatif retire). Le membre voit le total sur son dashboard, et son solde / ses paliers suivent.
+- Les chiffres automatiques ne sont jamais écrasés : remets les ajustements à 0 pour revenir aux chiffres du postback.
+
+## Inscriptions envoyées sur Telegram
+- À chaque nouvelle inscription, le dash envoie sur Telegram : nom, téléphone, code de tracking, parrain, heure et un lien pour la valider (jamais le mot de passe).
+- Paramètres → **Notifications Telegram** : colle le token de ton bot (@BotFather), active l'interrupteur, puis renseigne **Envoyer les inscriptions à** (par défaut `@affixsupport`).
+- Canal ou groupe : ajoute le bot dedans (administrateur pour un canal). Personne : elle doit ouvrir le bot et appuyer sur Démarrer, puis utilise son ID numérique.
+- Les boutons **Envoyer un test** et **Tester les inscriptions** expliquent en français pourquoi Telegram refuse, si c'est le cas.
