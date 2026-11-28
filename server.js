@@ -54,7 +54,8 @@ let state = defState();
 let events = [];
 
 let queue = Promise.resolve();
-const enqueue = (fn) => (queue = queue.then(fn).catch((e) => console.error('store error', e)));
+let saveOk = true; // false si la dernière écriture (base ou fichier) a échoué
+const enqueue = (fn) => (queue = queue.then(async () => { try { await fn(); saveOk = true; } catch (e) { saveOk = false; console.error('store error', e); } }));
 
 async function initStore() {
   if (pool) {
@@ -251,7 +252,7 @@ function adminView() {
   const by = computeStats();
   const oc = state.settings.ownerCode || 'OWNER', om = withStats({ code: oc }, by);
   const { adminCode, ...settings } = state.settings;
-  return { me: { code: oc, stats: om.stats, events: om.events }, pb: { count: events.length, last: events.length ? events[events.length - 1].t : 0 }, defaultCode: safeEq(state.settings.adminCode, 'Admin2024'), settings, pending: state.subs.filter((s) => !isActive(s)).map((s) => ({ id: s.id, name: s.name, phone: s.phone || '', status: s.status, created: s.created, parent: (state.subs.find((x) => x.id === s.referrer) || {}).name || '' })), subs: state.subs.filter(isActive).map((s) => withStats(s, by)), payments: state.payments, msgs: state.msgs, rewardsClaimed: state.rewardsClaimed, announce: state.announce };
+  return { me: { code: oc, stats: om.stats, events: om.events }, pb: { count: events.length, last: events.length ? events[events.length - 1].t : 0 }, defaultCode: safeEq(state.settings.adminCode, 'Admin2024'), durable: !!pool, saveOk, settings, pending: state.subs.filter((s) => !isActive(s)).map((s) => ({ id: s.id, name: s.name, phone: s.phone || '', status: s.status, created: s.created, parent: (state.subs.find((x) => x.id === s.referrer) || {}).name || '' })), subs: state.subs.filter(isActive).map((s) => withStats(s, by)), payments: state.payments, msgs: state.msgs, rewardsClaimed: state.rewardsClaimed, announce: state.announce };
 }
 function memberView(sub) {
   const by = computeStats();
@@ -600,8 +601,8 @@ app.post('/api/register', async (req, res) => {
   const now = Date.now(), hits = (regHits.get(req.ip) || []).filter((t) => now - t < 3600000);
   if (hits.length >= 5) return res.status(429).json({ error: 'Trop d\'inscriptions depuis cette connexion, réessaie plus tard' });
   const { name, pass, ref, phone } = req.body || {};
-  const ph = cleanPhone(phone);
-  if (!ph) return res.status(400).json({ error: 'Numéro de téléphone invalide (8 à 15 chiffres)' });
+  const ph = phone ? cleanPhone(phone) : '';
+  if (phone && !ph) return res.status(400).json({ error: 'Numéro de téléphone invalide (8 à 15 chiffres)' });
   const nm = str(name, 40).trim().replace(/\s+/g, ' ');
   if (nm.length < 2) return res.status(400).json({ error: 'Nom trop court (2 caractères min.)' });
   if (typeof pass !== 'string' || pass.length < 6) return res.status(400).json({ error: 'Mot de passe trop court (6 caractères min.)' });
@@ -617,10 +618,11 @@ app.post('/api/register', async (req, res) => {
   hits.push(now); regHits.set(req.ip, hits);
   state.subs.push(sub);
   await saveState();
+  if (!saveOk) { state.subs = state.subs.filter((x) => x.id !== sub.id); return res.status(503).json({ error: 'Enregistrement impossible pour le moment, réessaie dans quelques minutes' }); }
   pushAdmin({ title: approve ? '🆕 Inscription à valider' : '🆕 Nouvelle inscription', body: nm + (parent ? ' — parrainé par ' + parent.name : ''), page: 'subs' });
   // Telegram : toutes les infos de l'inscrit pour la valider (jamais le mot de passe)
   const origin = (req.get('x-forwarded-proto') || req.protocol).split(',')[0] + '://' + req.get('host');
-  tg([approve ? '🆕 Nouvelle inscription à valider' : '🆕 Nouvelle inscription', '', '👤 Nom : ' + nm, '📞 Téléphone : ' + ph, '🔑 Code de tracking : ' + code, ...(parent ? ['🤝 Parrainé par : ' + parent.name] : []), '🕒 ' + new Date(now).toLocaleString('fr-FR', { timeZone: 'Europe/Paris' }), '', (approve ? '👉 Valider ici : ' : '👉 Voir ici : ') + origin + '/  (Admin → Sous-affiliés → Inscriptions à valider)'].join('\n'), signupChat()).catch(() => {});
+  tg([approve ? '🆕 Nouvelle inscription à valider' : '🆕 Nouvelle inscription', '', '👤 Pseudo : ' + nm, ...(ph ? ['📞 Téléphone : ' + ph] : []), '🔑 Code de tracking : ' + code, ...(parent ? ['🤝 Parrainé par : ' + parent.name] : []), '🕒 ' + new Date(now).toLocaleString('fr-FR', { timeZone: 'Europe/Paris' }), '', (approve ? '👉 Valider ici : ' : '👉 Voir ici : ') + origin + '/  (Admin → Sous-affiliés → Inscriptions à valider)'].join('\n'), signupChat()).catch(() => {});
   res.json({ ok: true, id: sub.id, pending: approve });
 });
 
@@ -672,4 +674,5 @@ app.get('/health', (_, res) => res.json({ ok: true, storage: pool ? 'postgres' :
 
 initStore().then(() => {
   app.listen(PORT, () => console.log('AFFIX OK — stockage : ' + (pool ? 'Postgres' : 'fichiers')));
+  if (!pool) console.warn('⚠️ DATABASE_URL absent : les données (sous-affiliés, inscriptions) seront effacées à chaque redémarrage sur Render gratuit.');
 }).catch((e) => { console.error('Init échouée', e); process.exit(1); });
